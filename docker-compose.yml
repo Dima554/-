@@ -1,0 +1,173 @@
+services:
+
+  # ─── Infrastructure ──────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh
+      - ./migrations:/migrations
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nats-server", "--help"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ─── Migrations ──────────────────────────────────────────────────────────────
+
+  migrate:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/migrations
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    entrypoint: >
+      sh -c "
+        psql -h postgres -U postgres -d order_ft   -f /migrations/order.sql &&
+        psql -h postgres -U postgres -d user_ft    -f /migrations/user.sql &&
+        psql -h postgres -U postgres -d payment_ft -f /migrations/payment.sql &&
+        psql -h postgres -U postgres -d bot_ft     -f /migrations/bot.sql
+      "
+    restart: "no"
+
+  # ─── Go microservices ─────────────────────────────────────────────────────────
+
+  order:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: order
+    restart: unless-stopped
+    volumes:
+      - ./prod.env.json:/app/prod.env.json:ro
+      - ./order.prod.env.json:/app/order.prod.env.json:ro
+      - ./migrations:/app/migrations:ro
+      - ./tokens:/app/tokens
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  user:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: user
+    restart: unless-stopped
+    volumes:
+      - ./prod.env.json:/app/prod.env.json:ro
+      - ./user.prod.env.json:/app/user.prod.env.json:ro
+      - ./migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  payment:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: payment
+    restart: unless-stopped
+    volumes:
+      - ./prod.env.json:/app/prod.env.json:ro
+      - ./payment.prod.env.json:/app/payment.prod.env.json:ro
+      - ./migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE: bot
+    restart: unless-stopped
+    environment:
+      - HTTPS_PROXY=${TELEGRAM_PROXY:-}
+      - HTTP_PROXY=${TELEGRAM_PROXY:-}
+      - NO_PROXY=localhost,127.0.0.1,postgres,nats,redis,order,user,payment,web,nginx,192.168.0.0/16
+    volumes:
+      - ./prod.env.json:/app/prod.env.json:ro
+      - ./bot.prod.env.json:/app/bot.prod.env.json:ro
+      - ./migrations:/app/migrations:ro
+      - ./tokens:/app/tokens
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      user:
+        condition: service_started
+      order:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+
+  # ─── Frontend (TelegramMiniApps) ─────────────────────────────────────────────
+
+  web:
+    build:
+      context: ./TelegramMini Apps v2
+      dockerfile: Dockerfile
+    restart: unless-stopped
+
+  # ─── Nginx (reverse proxy + раздача фронтенда) ───────────────────────────────
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - web
+      - order
+      - user
+      - payment
+
+volumes:
+  postgres_data:
+  redis_data:

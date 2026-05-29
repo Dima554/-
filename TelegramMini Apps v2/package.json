@@ -1,0 +1,15 @@
+{
+  "name": "sft-tma",
+  "version": "1.0.0",
+  "description": "",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "npx esbuild src/index.ts --bundle --format=iife --minify --outfile=dist/bundle.js",
+    "dev": "npx esbuild src/index.ts --bundle --format=iife --outfile=dist/bundle.js --watch=forever & serve dist -l 5175"
+  },
+  "devDependencies": {
+    "serve": "^14.2.5",
+    "typescript": "^5.5.3"
+  },
+  "private": true
+}
